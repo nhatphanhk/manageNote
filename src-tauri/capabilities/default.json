@@ -1,11 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Quyền tối thiểu: chỉ core (invoke/event). Mọi thao tác file .md đi qua Rust commands có kiểm soát path; global shortcut & tray được đăng ký phía Rust.",
+  "description": "Quyền core (invoke/event) và hộp thoại chọn thư mục. Mọi thao tác file .md đi qua Rust commands; global shortcut & tray được đăng ký phía Rust.",
   "windows": [
     "main"
   ],
   "permissions": [
-    "core:default"
+    "core:default",
+    "dialog:allow-open"
   ]
 }

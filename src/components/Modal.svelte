@@ -2,7 +2,9 @@
   import type { Snippet } from "svelte";
   import { closeModal } from "../lib/stores/appState.svelte";
 
-  let { label, children, wide = false }: { label: string; children: Snippet; wide?: boolean } = $props();
+  let { label, children, wide = false, dismissible = true }: {
+    label: string; children: Snippet; wide?: boolean; dismissible?: boolean;
+  } = $props();
   let dlg: HTMLDialogElement;
 
   $effect(() => {
@@ -14,7 +16,7 @@
 
   function cancel(e: Event) {
     e.preventDefault();
-    closeModal();
+    if (dismissible) closeModal();
   }
 </script>
 

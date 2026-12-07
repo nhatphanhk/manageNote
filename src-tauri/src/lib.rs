@@ -75,6 +75,7 @@ fn daily_content(vault: &Vault, d: NaiveDate) -> CmdResult<(String, String)> {
 #[tauri::command]
 async fn load_daily_note(state: State<'_, AppState>, date: String, create_if_missing: bool) -> CmdResult<NotePayload> {
     let d = parse_date(&date)?;
+    let _io = state.io_lock();
     let vault = state.vault();
     let key = vault.daily_key(d);
     if vault.exists(&key) {
@@ -82,7 +83,6 @@ async fn load_daily_note(state: State<'_, AppState>, date: String, create_if_mis
     }
     let content = vault.render_daily_template(d);
     if create_if_missing {
-        let _io = state.io_lock();
         state.write_note(&vault, &key, &content)?;
         return vault.read(&key);
     }
@@ -96,18 +96,18 @@ async fn load_note(state: State<'_, AppState>, file_key: String) -> CmdResult<No
 
 #[tauri::command]
 async fn save_note(state: State<'_, AppState>, file_key: String, content: String) -> CmdResult<SaveResult> {
-    let vault = state.vault();
     let _io = state.io_lock();
+    let vault = state.vault();
     let modified_at_ms = state.write_note(&vault, &file_key, &content)?;
     Ok(SaveResult { modified_at_ms })
 }
 
 #[tauri::command]
 async fn create_standalone_note(state: State<'_, AppState>, slug: String, title: String) -> CmdResult<NotePayload> {
-    let vault = state.vault();
     let title = title.trim();
     let base = if slug.trim().is_empty() { title } else { slug.trim() };
     let _io = state.io_lock();
+    let vault = state.vault();
     let key = vault.free_note_key(base);
     let heading = if title.is_empty() { base } else { title };
     let content = format!("# {}\n\n", heading.replace('\n', " "));
@@ -121,8 +121,8 @@ async fn quick_capture(state: State<'_, AppState>, text: String, as_task: bool, 
     if text.is_empty() {
         return Err("Nội dung trống".into());
     }
-    let vault = state.vault();
     let _io = state.io_lock();
+    let vault = state.vault();
     let (key, content) = daily_content(&vault, today())?;
     let new_content = if as_task {
         let has_prio = text.split_whitespace().any(|t| Priority::from_token(t).is_some());
@@ -162,8 +162,8 @@ async fn get_task_overview(state: State<'_, AppState>, filter: Option<String>) -
 
 #[tauri::command]
 async fn toggle_task_at(state: State<'_, AppState>, file_key: String, line_index: usize) -> CmdResult<TaskEntry> {
-    let vault = state.vault();
     let _io = state.io_lock();
+    let vault = state.vault();
     let content = vault.read(&file_key)?.content;
     let updated = tasks::replace_line(&content, line_index, tasks::toggle_task_line)?;
     state.write_note(&vault, &file_key, &updated)?;
@@ -172,8 +172,8 @@ async fn toggle_task_at(state: State<'_, AppState>, file_key: String, line_index
 
 #[tauri::command]
 async fn set_task_priority(state: State<'_, AppState>, file_key: String, line_index: usize, priority: Priority) -> CmdResult<TaskEntry> {
-    let vault = state.vault();
     let _io = state.io_lock();
+    let vault = state.vault();
     let content = vault.read(&file_key)?.content;
     let updated = tasks::replace_line(&content, line_index, |l| tasks::set_priority_line(l, priority))?;
     state.write_note(&vault, &file_key, &updated)?;
@@ -183,8 +183,8 @@ async fn set_task_priority(state: State<'_, AppState>, file_key: String, line_in
 #[tauri::command]
 async fn carry_over_tasks(state: State<'_, AppState>, target_date: String) -> CmdResult<CarryOverResult> {
     let target = parse_date(&target_date)?;
-    let vault = state.vault();
     let _io = state.io_lock();
+    let vault = state.vault();
     let sources = state.index_read().daily_with_pending_before(target);
     let mut carried_all: Vec<String> = Vec::new();
     let mut changed = Vec::new();
@@ -224,26 +224,42 @@ async fn get_config(state: State<'_, AppState>) -> CmdResult<AppConfig> {
 
 #[tauri::command]
 async fn save_config(app: AppHandle, state: State<'_, AppState>, config: AppConfig) -> CmdResult<AppConfig> {
+    let io = state.io_lock();
     let mut cfg = config.sanitized();
     let current = state.vault();
     let requested = PathBuf::from(cfg.vault.path.trim());
     let vault_changed = !cfg.vault.path.trim().is_empty() && requested != current.root;
-    let folders_changed = cfg.vault.daily_folder != current.daily_folder || cfg.vault.notes_folder != current.notes_folder;
     let root = if vault_changed { requested } else { current.root.clone() };
     cfg.vault.path = root.to_string_lossy().into_owned();
+    if vault_changed && config::config_path(&root).is_file() {
+        let destination = config::load(&root).vault;
+        if cfg.vault.daily_folder == current.daily_folder {
+            cfg.vault.daily_folder = destination.daily_folder;
+        }
+        if cfg.vault.notes_folder == current.notes_folder {
+            cfg.vault.notes_folder = destination.notes_folder;
+        }
+    }
+    let folders_changed = cfg.vault.daily_folder != current.daily_folder || cfg.vault.notes_folder != current.notes_folder;
     if vault_changed || folders_changed {
         let vault = Vault::new(root.clone(), &cfg.vault.daily_folder, &cfg.vault.notes_folder);
         vault.ensure_structure().map_err(|e| format!("Không tạo được Vault: {e}"))?;
         let idx = VaultIndex::build(&vault);
+        config::save(&root, &cfg)?;
+        if vault_changed {
+            write_vault_pointer(&app, &root)?;
+        }
         *state.vault.write().unwrap_or_else(|e| e.into_inner()) = vault;
         *state.index_write() = idx;
         if vault_changed {
-            write_vault_pointer(&app, &root);
+            state.internal_writes.lock().unwrap_or_else(|e| e.into_inner()).clear();
             start_watcher(&app);
         }
+    } else {
+        config::save(&root, &cfg)?;
     }
-    config::save(&root, &cfg)?;
     *state.config.write().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
+    drop(io);
     if let Err(e) = tray::register_hotkey(&app, &cfg.behavior.global_quick_capture_hotkey) {
         let _ = app.emit("app://error", e);
     }
@@ -256,10 +272,10 @@ fn pointer_file(app: &AppHandle) -> Option<PathBuf> {
     app.path().app_config_dir().ok().map(|d| d.join("vault-path.txt"))
 }
 
-fn write_vault_pointer(app: &AppHandle, root: &std::path::Path) {
-    if let Some(p) = pointer_file(app) {
-        let _ = vault::atomic_write(&p, root.to_string_lossy().as_bytes());
-    }
+fn write_vault_pointer(app: &AppHandle, root: &std::path::Path) -> CmdResult<()> {
+    let path = pointer_file(app).ok_or("Không tìm được thư mục cấu hình của manageNote.")?;
+    vault::atomic_write(&path, root.to_string_lossy().as_bytes())
+        .map_err(|e| format!("Không lưu được vị trí Vault: {e}"))
 }
 
 /// Vault mặc định: ~/Documents/manageNote (có thể đổi trong cài đặt, lưu con trỏ trong app config dir).
@@ -302,6 +318,7 @@ fn start_watcher(app: &AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {

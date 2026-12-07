@@ -331,13 +331,18 @@ export function applyTheme(theme: string) {
 }
 
 let cfgTimer: ReturnType<typeof setTimeout> | undefined;
+let pendingUiConfigSave = Promise.resolve();
 function persistUiConfig() {
   if (!store.config) return;
   store.config.ui.side_panel_open = store.sidePanelOpen;
   store.config.ui.calendar_collapsed = store.calendarCollapsed;
   clearTimeout(cfgTimer);
   const snapshot = $state.snapshot(store.config) as AppConfig;
-  cfgTimer = setTimeout(() => void api.saveConfig(snapshot).catch(() => {}), 600);
+  cfgTimer = setTimeout(() => {
+    pendingUiConfigSave = pendingUiConfigSave.then(async () => {
+      await api.saveConfig(snapshot).catch(() => {});
+    });
+  }, 600);
 }
 
 export function toggleSidePanel() {
@@ -357,18 +362,25 @@ export function togglePreview() {
 }
 
 export async function saveSettings(cfg: AppConfig) {
-  try {
-    const saved = await api.saveConfig(cfg);
-    const vaultChanged = saved.vault.path !== store.config?.vault.path;
-    store.config = saved;
-    applyTheme(saved.ui.theme);
-    editor?.reconfigure({ fontSize: saved.editor.font_size, tabSize: saved.editor.tab_size, lineNumbers: saved.editor.show_line_numbers });
-    toast("Đã lưu cài đặt");
-    if (vaultChanged) await goToday();
-    await refreshSide();
-  } catch (e) {
-    toast(errorText(e), 5000);
+  await flushSave();
+  if (store.dirty) throw new Error("Hãy lưu ghi chú đang mở trước khi thay đổi cài đặt.");
+  clearTimeout(cfgTimer);
+  await pendingUiConfigSave;
+  const saved = await api.saveConfig(cfg);
+  const previous = store.config?.vault;
+  const locationChanged = previous?.path !== saved.vault.path ||
+    previous?.daily_folder !== saved.vault.daily_folder || previous?.notes_folder !== saved.vault.notes_folder;
+  store.config = saved;
+  applyTheme(saved.ui.theme);
+  editor?.reconfigure({ fontSize: saved.editor.font_size, tabSize: saved.editor.tab_size, lineNumbers: saved.editor.show_line_numbers });
+  if (locationChanged) {
+    store.note = null;
+    editor?.setDocument("");
+    computeStats();
+    await goToday();
   }
+  await refreshSide();
+  toast("Đã lưu cài đặt");
 }
 
 export function focusTaskPanel() {

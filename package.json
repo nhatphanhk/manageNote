@@ -1,7 +1,7 @@
 {
   "name": "manage-note",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "manageNote - ghi chú theo ngày & quản lý công việc keyboard-first (Tauri v2 + Svelte 5 + CodeMirror 6)",
   "scripts": {
@@ -19,7 +19,8 @@
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.2",
     "@lezer/highlight": "^1.2.5",
-    "@tauri-apps/api": "^2.13.0"
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.3",

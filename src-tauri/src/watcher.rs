@@ -72,6 +72,7 @@ fn process(app: &AppHandle, paths: HashSet<PathBuf>) {
         return;
     }
     let state = app.state::<AppState>();
+    let _io = state.io_lock();
     let vault = state.vault();
     let mut changed = Vec::new();
     for p in paths {
