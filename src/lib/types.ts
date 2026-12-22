@@ -2,7 +2,7 @@
 
 export type Priority = "p1" | "p2" | "p3" | "none";
 export type TaskStatus = "pending" | "done" | "migrated";
-export type TaskFilter = "all" | "p1" | "p2" | "p3" | "old" | "done";
+export type TaskFilter = "context" | "all" | "p1" | "p2" | "p3" | "old" | "done";
 
 export interface NotePayload {
   fileKey: string;
@@ -20,6 +20,8 @@ export interface TaskEntry {
   status: TaskStatus;
   priority: Priority;
   dueDate: string | null;
+  plannedDate: string | null;
+  raw: string;
   tags: string[];
   text: string;
   isOldUnfinished: boolean;
@@ -47,11 +49,12 @@ export interface SearchHit {
   linePreview: string;
 }
 
-export interface CarryOverResult {
-  movedCount: number;
-  targetFileKey: string;
-  updatedContent: string;
-  changedKeys: string[];
+export interface TrashItem {
+  id: string;
+  fileKey: string;
+  title: string;
+  deletedAt: number;
+  lineIndex: number | null;
 }
 
 export interface AppConfig {

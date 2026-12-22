@@ -3,7 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
-  AppConfig, CarryOverResult, DaySummary, NotePayload, Priority, SearchHit, TaskEntry, TaskFilter,
+  AppConfig, TrashItem, DaySummary, NotePayload, SearchHit, TaskEntry, TaskFilter,
 } from "./types";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -21,17 +21,16 @@ export const api = {
   loadDailyNote: (date: string, createIfMissing: boolean) =>
     call<NotePayload>("load_daily_note", { date, createIfMissing }),
   loadNote: (fileKey: string) => call<NotePayload>("load_note", { fileKey }),
-  saveNote: (fileKey: string, content: string) => call<{ modifiedAtMs: number }>("save_note", { fileKey, content }),
+  saveNote: (fileKey: string, content: string, expected: string | null) => call<{ modifiedAtMs: number }>("save_note", { fileKey, content, expected }),
   createStandaloneNote: (slug: string, title: string) => call<NotePayload>("create_standalone_note", { slug, title }),
-  quickCapture: (text: string, asTask: boolean, priority: Priority) =>
-    call<NotePayload>("quick_capture", { text, asTask, priority }),
-  getMonthActivity: (year: number, month: number) => call<DaySummary[]>("get_month_activity", { year, month }),
-  getTaskOverview: (filter: TaskFilter) => call<TaskEntry[]>("get_task_overview", { filter }),
-  toggleTaskAt: (fileKey: string, lineIndex: number) => call<TaskEntry>("toggle_task_at", { fileKey, lineIndex }),
-  setTaskPriority: (fileKey: string, lineIndex: number, priority: Priority) =>
-    call<TaskEntry>("set_task_priority", { fileKey, lineIndex, priority }),
-  carryOverTasks: (targetDate: string) => call<CarryOverResult>("carry_over_tasks", { targetDate }),
+  titles: () => call<Record<string, string>>("note_titles"),
+  listTrash: () => call<TrashItem[]>("list_trash"),
+  trash: (fileKey: string, expected: string, lineIndex: number | null) =>
+    call<TrashItem>("trash_item", { fileKey, expected, lineIndex }),
+  restore: (id: string) => call<string>("restore_item", { id }),
   listNotes: () => call<string[]>("list_notes"),
+  getTaskOverview: (filter:TaskFilter) => call<TaskEntry[]>("get_task_overview",{filter}),
+  getMonthActivity: (year:number,month:number) => call<DaySummary[]>("get_month_activity",{year,month}),
   searchVault: (query: string, limit = 50) => call<SearchHit[]>("search_vault", { query, limit }),
   getConfig: () => call<AppConfig>("get_config"),
   saveConfig: (config: AppConfig) => call<AppConfig>("save_config", { config }),

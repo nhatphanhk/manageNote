@@ -23,10 +23,6 @@ where
     Ok(lines.join("\n"))
 }
 
-pub fn line_at(content: &str, line_index: usize) -> Option<&str> {
-    content.lines().nth(line_index)
-}
-
 /// "[ ]" <-> "[x]". Task đã chuyển tiếp "[>]" không đổi được.
 pub fn toggle_task_line(line: &str) -> Result<String, String> {
     let parts = split_task_line(line).ok_or("Dòng này không phải task")?;

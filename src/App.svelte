@@ -1,7 +1,11 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import NoteEditor from "./components/NoteEditor.svelte";
-  import SidePanel from "./components/SidePanel.svelte";
+  import TaskPanel from "./components/TaskPanel.svelte";
+  import CalendarBox from "./components/CalendarBox.svelte";
+  import Library from "./components/Library.svelte";
+  import Icon from "./components/Icon.svelte";
+  import { shortDate } from "./lib/dates";
   import CommandPalette from "./components/CommandPalette.svelte";
   import QuickCaptureDialog from "./components/QuickCaptureDialog.svelte";
   import SearchDialog from "./components/SearchDialog.svelte";
@@ -12,7 +16,7 @@
   import { commandForCombo } from "./lib/commands";
   import { comboFromEvent, isComposing } from "./lib/shortcuts";
   import {
-    focusEditor, getEditor, goToday, init, openModal, shiftDay, store, toggleSidePanel, togglePreview,
+    focusEditor, restoreItem, togglePin, getEditor, goToday, init, openModal, shiftDay, store, toggleSidePanel, togglePreview,
   } from "./lib/stores/appState.svelte";
 
   onMount(() => {
@@ -22,10 +26,10 @@
   /** Bộ định tuyến phím tắt toàn cục (capture phase, IME-safe). */
   function onGlobalKey(e: KeyboardEvent) {
     if (isComposing(e)) return;
-    if (store.modal) return; // modal tự xử lý phím của nó (Esc = đóng)
+    if (store.modal || store.busy) return; // modal tự xử lý phím của nó (Esc = đóng)
     if (e.key === "Escape") {
       const inEditor = (e.target as HTMLElement | null)?.closest?.(".cm-editor");
-      if (!inEditor) {
+      if (!inEditor && !(e.target as HTMLElement)?.closest(".tasks")) {
         e.preventDefault();
         focusEditor();
       }
@@ -39,7 +43,7 @@
   }
 
   const saveState = $derived(
-    store.saveError ? "⚠ Lỗi lưu" : store.saving ? "◌ Đang lưu…" : store.dirty ? "○ Chưa lưu" : store.note?.exists ? "● Đã lưu" : "○ Chưa tạo file",
+    store.saveError ? "Lỗi lưu" : store.saving ? "Đang lưu…" : store.dirty ? "Chưa lưu" : store.note?.exists ? "Đã lưu" : "Ghi chú mới",
   );
   const isToday = $derived(store.noteDate === store.today);
   const keepFocus = (e: MouseEvent) => e.preventDefault();
@@ -49,53 +53,49 @@
 
 <div class="app" style="--side-w: {store.config?.ui.side_panel_width ?? 372}px">
   <header class="topbar">
-    <span class="brand">manageNote</span>
-    <button class="icon" title="Ngày trước (Alt+←)" onclick={() => shiftDay(-1)}>◀</button>
-    <button title="Hôm nay (Ctrl+T)" class:on={isToday} onclick={goToday}>Hôm nay</button>
-    <button class="icon" title="Ngày sau (Alt+→)" onclick={() => shiftDay(1)}>▶</button>
-    <span class="filekey" title={store.note?.fileKey}>{store.note?.fileKey ?? ""}</span>
+    <strong class="brand"><span><Icon name="book" /></span>manageNote</strong>
+    <button onclick={() => openModal("library")}><Icon name="library"/> Ghi chú</button>
+    <div class="date-nav">
+      <button aria-label="Ngày trước" onclick={() => shiftDay(-1)}><Icon name="left"/></button>
+      <button onclick={() => openModal("calendar")} aria-label="Mở lịch" title="Chọn ngày"><Icon name="calendar"/> {shortDate(store.noteDate ?? store.today,true)}</button>
+      <button aria-label="Ngày sau" onclick={() => shiftDay(1)}><Icon name="right"/></button>
+    </div>
+    <button class:on={isToday} onclick={goToday} title="Hôm nay (Ctrl+T)">Hôm nay</button>
     <span class="spacer"></span>
-    <button class="search-btn" onclick={() => openModal("palette")}>Tìm lệnh <kbd>Ctrl+K</kbd></button>
-    <button onclick={() => openModal("capture")} title="Ctrl+Shift+N">+ Ghi nhanh</button>
-    <button class="icon" title="Ẩn / hiện Lịch & Tasks (Ctrl+B)" class:on={store.sidePanelOpen} onclick={toggleSidePanel}>▥</button>
-    <button class="icon" title="Cài đặt (Ctrl+,)" onclick={() => openModal("settings")}>⚙</button>
+    <button aria-label="Tìm kiếm" title="Tìm ghi chú và việc (Ctrl+Shift+F)" onclick={() => openModal("search")}><Icon name="search"/><span class="long">Tìm kiếm</span></button>
+    <button class="primary" onclick={() => openModal("capture")} disabled={!store.ready} title="Ctrl+Shift+N"><Icon name="plus"/>Ghi nhanh</button>
+    <button aria-label="Ẩn hoặc hiện công việc" title="Bảng việc (Ctrl+B)" class:on={store.sidePanelOpen} onclick={toggleSidePanel}><Icon name="panel"/></button>
+    <button aria-label="Cài đặt" onclick={() => openModal("settings")}><Icon name="settings"/></button>
   </header>
-
   <div class="main" class:no-side={!store.sidePanelOpen}>
-    <section class="pane-editor">
+    <section class="pane-editor" inert={!store.ready || store.busy}>
       <div class="note-head">
-        <div class="note-title">
-          <strong>{store.note?.title ?? "…"}</strong>
-          {#if isToday}<span class="pill">Hôm nay</span>{/if}
-          <span class="save-state" class:warn={!!store.saveError}>{saveState}</span>
-        </div>
+        <button aria-label="Ghim ghi chú" title="Ghim hoặc bỏ ghim" class:on={store.pinned.includes(store.note?.fileKey ?? "")} onclick={()=>store.note && togglePin(store.note.fileKey)}><Icon name="pin"/></button>
+        <strong title={store.note?.fileKey}>{store.note?.title ?? "…"}</strong>
         <div class="toolbar">
-          <button onmousedown={keepFocus} onclick={() => getEditor()?.toggleTask()} title="Hoàn thành / mở lại task (Ctrl+Enter)">✓ Task</button>
-          <span class="seg">
-            <button class="p1" onmousedown={keepFocus} onclick={() => getEditor()?.setPriority("p1")} title="Alt+1">!P1</button>
-            <button class="p2" onmousedown={keepFocus} onclick={() => getEditor()?.setPriority("p2")} title="Alt+2">!P2</button>
-            <button class="p3" onmousedown={keepFocus} onclick={() => getEditor()?.setPriority("p3")} title="Alt+3">!P3</button>
-            <button onmousedown={keepFocus} onclick={() => getEditor()?.setPriority("none")} title="Xóa ưu tiên (Alt+0)">×</button>
-          </span>
-          <button onmousedown={keepFocus} onclick={() => getEditor()?.insertTime()} title="Chèn giờ (Ctrl+Shift+T)">🕒 Giờ</button>
-          <button class:on={store.previewOpen} onmousedown={keepFocus} onclick={togglePreview} title="Ctrl+M">Xem trước</button>
+          <button title="Đánh dấu việc (Ctrl+Enter)" onmousedown={keepFocus} onclick={() => getEditor()?.toggleTask()}><Icon name="check"/></button>
+          <button title="Chèn giờ" onmousedown={keepFocus} onclick={() => getEditor()?.insertTime()}><Icon name="clock"/></button>
+          <button title="Xem trước Markdown" class:on={store.previewOpen} onmousedown={keepFocus} onclick={togglePreview}><Icon name="eye"/></button>
+          <button title="Tất cả lệnh (Ctrl+K)" aria-label="Tất cả lệnh" onclick={()=>openModal("palette")}><Icon name="more"/></button>
         </div>
       </div>
-      <NoteEditor />
+      <NoteEditor/>
     </section>
     {#if store.sidePanelOpen}
-      <SidePanel />
+      <aside class="side"><TaskPanel /></aside>
     {/if}
   </div>
-
   <footer class="statusbar">
-    <span>Ln {store.cursor.line}, Col {store.cursor.col}</span>
-    <span>Tasks: {store.noteStats.done}/{store.noteStats.total} xong</span>
-    {#if store.isBrowserMock}<span class="warn" title="Đang chạy UI trên trình duyệt với mock backend (localStorage)">Chế độ trình duyệt (mock)</span>{/if}
+    <span class:warn={!!store.saveError} title={store.saveError ?? ""}>{saveState}</span>
+    <span>Dòng {store.cursor.line}, cột {store.cursor.col}</span>
+    <span>{store.noteStats.done}/{store.noteStats.total} việc xong</span>
     <span class="spacer"></span>
-    <span class="hints">Ctrl+Enter Xong · Alt+1/2/3 Ưu tiên · Ctrl+K Lệnh · F1 Phím tắt</span>
+    {#if store.isBrowserMock}<span class="muted">Dữ liệu thử trên trình duyệt</span>{/if}
+    <button onclick={()=>openModal("palette")}>Ctrl K · Lệnh</button>
+    <button onclick={()=>openModal("help")}>F1 · Phím tắt</button>
   </footer>
-
+  {#if store.modal === "library" || store.modal === "trash"}<Library />{/if}
+  {#if store.modal === "calendar"}<CalendarBox />{/if}
   {#if store.modal === "palette"}<CommandPalette />{/if}
   {#if store.modal === "capture"}<QuickCaptureDialog />{/if}
   {#if store.modal === "search"}<SearchDialog />{/if}
@@ -105,6 +105,7 @@
   {#if store.modal === "settings" && store.config}<SettingsDialog />{/if}
 
   {#if store.toastMsg}
-    <div class="toast" role="status">{store.toastMsg}</div>
+    <div class="toast" role="status">{store.toastMsg}
+      {#if store.undo}<button onclick={() => store.undo && restoreItem(store.undo)}>Hoàn tác</button>{/if}</div>
   {/if}
 </div>

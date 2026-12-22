@@ -68,7 +68,7 @@ const tokenDecorations = [
   markPlugin(/^[ \t]*- \[>\].*$/gm, () => "cm-task-migrated"),
   markPlugin(/(^|\s)(![pP][123])(?=\s|$)/g, (m) => "tok-prio tok-" + m[2].slice(1).toLowerCase(), 1),
   markPlugin(/(^|\s)(#[A-Za-z0-9_-]+)/g, () => "tok-tag", 1),
-  markPlugin(/(^|\s)(@\d{4}-\d{2}-\d{2})(?=\s|$)/g, () => "tok-due", 1),
+  markPlugin(/(^|\s)((?:plan:|@)\d{4}-\d{2}-\d{2})(?=\s|$)/g, () => "tok-due", 1),
   markPlugin(/\(↪ \d{4}-\d{2}-\d{2}\)/g, () => "tok-carry"),
 ];
 

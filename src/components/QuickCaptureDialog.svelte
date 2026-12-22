@@ -2,18 +2,17 @@
   import Modal from "./Modal.svelte";
   import type { Priority } from "../lib/types";
   import { isComposing } from "../lib/shortcuts";
-  import { closeModal, quickCapture } from "../lib/stores/appState.svelte";
+  import { closeModal, quickCapture, store } from "../lib/stores/appState.svelte";
 
   let text = $state("");
   let asTask = $state(false);
   let priority = $state<Priority>("none");
   const PRIOS: [Priority, string][] = [["p1", "P1"], ["p2", "P2"], ["p3", "P3"], ["none", "×"]];
 
-  function submit() {
+  async function submit() {
     if (!text.trim()) return;
     const t = text;
-    closeModal();
-    void quickCapture(t, asTask, asTask ? priority : "none");
+    if (await quickCapture(t, asTask, asTask ? priority : "none")) closeModal();
   }
 
   function onKey(e: KeyboardEvent) {
@@ -34,11 +33,12 @@
 </script>
 
 <Modal label="Ghi chú nhanh">
-  <div class="modal-title">Ghi nhanh vào hôm nay</div>
+  <div class="modal-title">Ghi nhanh · {store.note?.title}</div>
   <!-- svelte-ignore a11y_autofocus -->
-  <input class="palette-input" placeholder={asTask ? "Nội dung task…" : "Ghi chú (sẽ kèm giờ HH:mm)…"} bind:value={text} onkeydown={onKey} autofocus />
+  <input class="palette-input" placeholder={asTask ? "Tên công việc…" : "Ghi chú (sẽ kèm giờ HH:mm)…"} bind:value={text} onkeydown={onKey} autofocus />
+  {#if store.actionError}<div role="alert" class="error">{store.actionError}</div>{/if}
   <div class="row">
-    <label class="toggle"><input type="checkbox" bind:checked={asTask} /> Là task <kbd>Alt+T</kbd></label>
+    <label class="toggle"><input type="checkbox" bind:checked={asTask} /> Công việc <kbd>Alt+T</kbd></label>
     {#if asTask}
       <div class="chips">
         {#each PRIOS as [p, l] (p)}

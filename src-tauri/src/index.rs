@@ -36,6 +36,8 @@ pub struct TaskEntry {
     pub status: TaskStatus,
     pub priority: Priority,
     pub due_date: Option<String>,
+    pub planned_date: Option<String>,
+    pub raw: String,
     pub tags: Vec<String>,
     pub text: String,
     pub is_old_unfinished: bool,
@@ -43,6 +45,7 @@ pub struct TaskEntry {
 
 #[derive(Debug, Clone)]
 pub struct FileIndex {
+    pub title: String,
     pub file_date: Option<NaiveDate>,
     pub parsed: ParsedFile,
 }
@@ -79,7 +82,7 @@ impl VaultIndex {
 
     pub fn update(&mut self, vault: &Vault, key: &str, content: &str) {
         let file_date = vault.date_from_key(key);
-        self.files.insert(key.to_string(), FileIndex { file_date, parsed: parse_content(content) });
+        self.files.insert(key.to_string(), FileIndex { title: vault.title_for(key, content), file_date, parsed: parse_content(content) });
     }
 
     pub fn remove(&mut self, key: &str) -> bool {
@@ -160,7 +163,8 @@ impl VaultIndex {
                     "p2" => t.status == TaskStatus::Pending && t.priority == Priority::P2,
                     "p3" => t.status == TaskStatus::Pending && t.priority == Priority::P3,
                     "none" => t.status == TaskStatus::Pending && t.priority == Priority::None,
-                    "overdue" | "old" => is_old,
+                    "old" => is_old,
+                    "overdue" => t.status == TaskStatus::Pending && t.due_date.as_ref().is_some_and(|d| d < &fmt_date(today)),
                     _ => t.status == TaskStatus::Pending,
                 };
                 if !keep {
@@ -174,6 +178,8 @@ impl VaultIndex {
                     status: t.status,
                     priority: t.priority,
                     due_date: t.due_date.clone(),
+                    planned_date: t.planned_date.clone(),
+                    raw: t.raw.clone(),
                     tags: t.tags.clone(),
                     text: t.text.clone(),
                     is_old_unfinished: is_old,
@@ -210,6 +216,7 @@ impl VaultIndex {
     }
 
     /// Các file daily có task "- [ ]" trước ngày cho trước (tăng dần theo ngày).
+    #[cfg(test)]
     pub fn daily_with_pending_before(&self, date: NaiveDate) -> Vec<(String, NaiveDate)> {
         let mut v: Vec<(String, NaiveDate)> = self
             .files
@@ -227,6 +234,11 @@ impl VaultIndex {
         let mut v: Vec<(&String, NaiveDate)> = self.files.iter().filter_map(|(k, f)| f.file_date.map(|d| (k, d))).collect();
         v.sort_by(|a, b| b.1.cmp(&a.1));
         v.into_iter().take(limit).map(|(k, _)| k.clone()).collect()
+    }
+
+    pub fn titles(&self) -> HashMap<String, String> {
+        self.files.iter().filter(|(_, f)| f.file_date.is_none())
+            .map(|(key, f)| (key.clone(), f.title.clone())).collect()
     }
 
     pub fn note_keys(&self) -> Vec<String> {

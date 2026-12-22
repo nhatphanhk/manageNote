@@ -82,3 +82,7 @@ export function parseDateQuery(q: string, base = todayStr()): string | null {
   }
   return null;
 }
+
+export function shortDate(iso: string, year = false) {
+  return iso.slice(8) + "/" + iso.slice(5,7) + (year ? "/" + iso.slice(0,4) : "");
+}

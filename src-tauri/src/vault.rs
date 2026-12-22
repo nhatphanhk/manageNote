@@ -9,8 +9,6 @@ use std::time::UNIX_EPOCH;
 
 pub const TEMPLATES_FOLDER: &str = "templates";
 pub const DEFAULT_DAILY_TEMPLATE: &str = "---\ndate: {{date}}\n---\n# {{date}} — {{weekday}}\n\n## Trọng tâm hôm nay\n\n## Ghi chú nhanh\n";
-pub const FOCUS_HEADING: &str = "## Trọng tâm hôm nay";
-pub const QUICK_NOTES_HEADING: &str = "## Ghi chú nhanh";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -15,6 +15,7 @@ export interface ParsedTask {
   status: TaskStatus;
   priority: Priority;
   dueDate: string | null;
+  plannedDate: string | null;
   tags: string[];
   text: string;
 }
@@ -46,7 +47,7 @@ export function isIsoDate(s: string): boolean {
 }
 
 function tagOfToken(tok: string): [string, boolean] | null {
-  const m = /^#([A-Za-z0-9_-]+)/.exec(tok);
+  const m = /^#([\p{L}\p{N}_-]+)/u.exec(tok);
   return m ? [m[1], m[0].length === tok.length] : null;
 }
 
@@ -57,12 +58,17 @@ function pushUnique(arr: string[], s: string) {
 export function parseTaskBody(body: string) {
   let priority: Priority = "none";
   let dueDate: string | null = null;
+  let plannedDate: string | null = null;
   const tags: string[] = [];
   const clean: string[] = [];
   for (const tok of body.split(/\s+/).filter(Boolean)) {
     const p = priorityFromToken(tok);
     if (p) {
       if (priority === "none") priority = p;
+      continue;
+    }
+    if (tok.startsWith("plan:") && isIsoDate(tok.slice(5))) {
+      plannedDate ??= tok.slice(5);
       continue;
     }
     if (tok.startsWith("@") && isIsoDate(tok.slice(1))) {
@@ -76,7 +82,7 @@ export function parseTaskBody(body: string) {
     }
     clean.push(tok);
   }
-  return { priority, dueDate, tags, text: clean.join(" ") };
+  return { priority, dueDate, plannedDate, tags, text: clean.join(" ") };
 }
 
 export function parseTaskLine(line: string, lineIndex: number): ParsedTask | null {

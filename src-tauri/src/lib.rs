@@ -5,8 +5,11 @@ mod index;
 mod parser;
 mod search;
 mod state;
+// Keep the legacy Markdown operations as compatibility fixtures.
+#[cfg(test)]
 mod tasks;
 mod tray;
+mod trash;
 mod vault;
 mod watcher;
 
@@ -19,10 +22,9 @@ use tauri_plugin_global_shortcut::ShortcutState;
 
 use config::AppConfig;
 use index::{DaySummary, TaskEntry, VaultIndex};
-use parser::{parse_task_line, Priority};
 use search::SearchHit;
 use state::AppState;
-use vault::{fmt_date, parse_date, NotePayload, Vault, FOCUS_HEADING, QUICK_NOTES_HEADING};
+use vault::{parse_date, NotePayload, Vault};
 
 type CmdResult<T> = Result<T, String>;
 
@@ -34,40 +36,6 @@ fn today() -> NaiveDate {
 #[serde(rename_all = "camelCase")]
 struct SaveResult {
     modified_at_ms: u64,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct CarryOverResult {
-    moved_count: usize,
-    target_file_key: String,
-    updated_content: String,
-    changed_keys: Vec<String>,
-}
-
-fn task_entry_at(vault: &Vault, key: &str, content: &str, line_index: usize) -> CmdResult<TaskEntry> {
-    let line = tasks::line_at(content, line_index).ok_or("Dòng không tồn tại")?;
-    let t = parse_task_line(line, line_index).ok_or("Dòng này không phải task")?;
-    let file_date = vault.date_from_key(key);
-    Ok(TaskEntry {
-        id: format!("{key}::{line_index}"),
-        file_key: key.to_string(),
-        file_date: file_date.map(fmt_date),
-        line_index,
-        status: t.status,
-        priority: t.priority,
-        due_date: t.due_date,
-        tags: t.tags,
-        text: t.text,
-        is_old_unfinished: t.status == parser::TaskStatus::Pending && file_date.map(|d| d < today()).unwrap_or(false),
-    })
-}
-
-/// Nội dung hiện tại của Daily Note (tạo từ template nếu chưa có — chưa ghi).
-fn daily_content(vault: &Vault, d: NaiveDate) -> CmdResult<(String, String)> {
-    let key = vault.daily_key(d);
-    let content = if vault.exists(&key) { vault.read(&key)?.content } else { vault.render_daily_template(d) };
-    Ok((key, content))
 }
 
 // ---------------------------------------------------------------- Notes
@@ -95,9 +63,10 @@ async fn load_note(state: State<'_, AppState>, file_key: String) -> CmdResult<No
 }
 
 #[tauri::command]
-async fn save_note(state: State<'_, AppState>, file_key: String, content: String) -> CmdResult<SaveResult> {
+async fn save_note(state: State<'_, AppState>, file_key: String, content: String, expected: Option<String>) -> CmdResult<SaveResult> {
     let _io = state.io_lock();
     let vault = state.vault();
+    trash::check(&vault, &file_key, expected.as_deref())?;
     let modified_at_ms = state.write_note(&vault, &file_key, &content)?;
     Ok(SaveResult { modified_at_ms })
 }
@@ -116,27 +85,24 @@ async fn create_standalone_note(state: State<'_, AppState>, slug: String, title:
 }
 
 #[tauri::command]
-async fn quick_capture(state: State<'_, AppState>, text: String, as_task: bool, priority: Priority) -> CmdResult<NotePayload> {
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.is_empty() {
-        return Err("Nội dung trống".into());
-    }
+async fn note_titles(state: State<'_, AppState>) -> CmdResult<std::collections::HashMap<String, String>> {
+    Ok(state.index_read().titles())
+}
+
+#[tauri::command]
+async fn list_trash(state: State<'_, AppState>) -> CmdResult<Vec<trash::TrashItem>> {
     let _io = state.io_lock();
-    let vault = state.vault();
-    let (key, content) = daily_content(&vault, today())?;
-    let new_content = if as_task {
-        let has_prio = text.split_whitespace().any(|t| Priority::from_token(t).is_some());
-        let line = match priority.token() {
-            Some(tok) if !has_prio => format!("- [ ] {text} {tok}"),
-            _ => format!("- [ ] {text}"),
-        };
-        tasks::insert_under_heading(&content, FOCUS_HEADING, &[line], true)
-    } else {
-        let time = chrono::Local::now().format("%H:%M").to_string();
-        tasks::insert_under_heading(&content, QUICK_NOTES_HEADING, &[format!("- {time} {text}")], true)
-    };
-    state.write_note(&vault, &key, &new_content)?;
-    vault.read(&key)
+    trash::list(&state.vault())
+}
+
+#[tauri::command]
+async fn trash_item(state: State<'_, AppState>, file_key: String, expected: String, line_index: Option<usize>) -> CmdResult<trash::TrashItem> {
+    trash::remove(&state, file_key, expected, line_index)
+}
+
+#[tauri::command]
+async fn restore_item(state: State<'_, AppState>, id: String) -> CmdResult<String> {
+    trash::restore(&state, &id)
 }
 
 #[tauri::command]
@@ -158,55 +124,6 @@ async fn get_month_activity(state: State<'_, AppState>, year: i32, month: u32) -
 #[tauri::command]
 async fn get_task_overview(state: State<'_, AppState>, filter: Option<String>) -> CmdResult<Vec<TaskEntry>> {
     Ok(state.index_read().tasks(filter.as_deref().unwrap_or("all"), today()))
-}
-
-#[tauri::command]
-async fn toggle_task_at(state: State<'_, AppState>, file_key: String, line_index: usize) -> CmdResult<TaskEntry> {
-    let _io = state.io_lock();
-    let vault = state.vault();
-    let content = vault.read(&file_key)?.content;
-    let updated = tasks::replace_line(&content, line_index, tasks::toggle_task_line)?;
-    state.write_note(&vault, &file_key, &updated)?;
-    task_entry_at(&vault, &file_key, &updated, line_index)
-}
-
-#[tauri::command]
-async fn set_task_priority(state: State<'_, AppState>, file_key: String, line_index: usize, priority: Priority) -> CmdResult<TaskEntry> {
-    let _io = state.io_lock();
-    let vault = state.vault();
-    let content = vault.read(&file_key)?.content;
-    let updated = tasks::replace_line(&content, line_index, |l| tasks::set_priority_line(l, priority))?;
-    state.write_note(&vault, &file_key, &updated)?;
-    task_entry_at(&vault, &file_key, &updated, line_index)
-}
-
-#[tauri::command]
-async fn carry_over_tasks(state: State<'_, AppState>, target_date: String) -> CmdResult<CarryOverResult> {
-    let target = parse_date(&target_date)?;
-    let _io = state.io_lock();
-    let vault = state.vault();
-    let sources = state.index_read().daily_with_pending_before(target);
-    let mut carried_all: Vec<String> = Vec::new();
-    let mut changed = Vec::new();
-    let mut moved_count = 0;
-    for (key, d) in sources {
-        let content = vault.read(&key)?.content;
-        let (updated, carried) = tasks::extract_carry_over(&content, &fmt_date(d));
-        if carried.is_empty() {
-            continue;
-        }
-        moved_count += carried.iter().filter(|l| l.starts_with("- [ ]")).count();
-        state.write_note(&vault, &key, &updated)?;
-        changed.push(key);
-        carried_all.extend(carried);
-    }
-    let (target_key, content) = daily_content(&vault, target)?;
-    let updated_content = tasks::insert_under_heading(&content, FOCUS_HEADING, &carried_all, false);
-    if moved_count > 0 || !vault.exists(&target_key) {
-        state.write_note(&vault, &target_key, &updated_content)?;
-    }
-    changed.push(target_key.clone());
-    Ok(CarryOverResult { moved_count, target_file_key: target_key, updated_content, changed_keys: changed })
 }
 
 // ---------------------------------------------------------------- Search & Config
@@ -280,6 +197,10 @@ fn write_vault_pointer(app: &AppHandle, root: &std::path::Path) -> CmdResult<()>
 
 /// Vault mặc định: ~/Documents/manageNote (có thể đổi trong cài đặt, lưu con trỏ trong app config dir).
 fn resolve_vault_root(app: &AppHandle) -> PathBuf {
+    #[cfg(debug_assertions)]
+    if let Some(path) = std::env::var_os("MANAGENOTE_DEV_VAULT") {
+        return PathBuf::from(path);
+    }
     if let Some(p) = pointer_file(app) {
         if let Ok(s) = fs::read_to_string(p) {
             let s = s.trim();
@@ -356,13 +277,13 @@ pub fn run() {
             load_note,
             save_note,
             create_standalone_note,
-            quick_capture,
+            note_titles,
+            list_trash,
+            trash_item,
+            restore_item,
             list_notes,
             get_month_activity,
             get_task_overview,
-            toggle_task_at,
-            set_task_priority,
-            carry_over_tasks,
             search_vault,
             get_config,
             save_config

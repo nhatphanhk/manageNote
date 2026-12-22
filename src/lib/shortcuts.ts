@@ -51,7 +51,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       ["Alt+↑ / Alt+↓", "Di chuyển dòng lên / xuống"],
       ["Alt+1 / 2 / 3", "Gắn !p1 / !p2 / !p3"],
       ["Alt+0", "Xóa độ ưu tiên"],
-      ["Ctrl+Shift+C", "Carry-over việc tồn đọng sang hôm nay"],
+      ["Ctrl+Shift+C", "Lên lịch hôm nay cho việc từ ngày cũ"],
       ["Space / Enter", "Task Panel: hoàn thành / mở lại"],
       ["1 / 2 / 3 / 0", "Task Panel: đổi độ ưu tiên"],
       ["Shift+Enter / O", "Task Panel: mở file tại dòng task"],

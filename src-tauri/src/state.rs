@@ -72,10 +72,10 @@ impl AppState {
 
     /// Ghi atomic + ghi nhận hash (chống vòng lặp watcher) + cập nhật index.
     pub fn write_note(&self, vault: &Vault, key: &str, content: &str) -> Result<u64, String> {
+        let ms = vault.write(key, content)?;
         if let Ok(mut m) = self.internal_writes.lock() {
             m.insert(key.to_string(), content_hash(content));
         }
-        let ms = vault.write(key, content)?;
         self.index_write().update(vault, key, content);
         Ok(ms)
     }

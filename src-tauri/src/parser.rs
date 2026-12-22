@@ -25,6 +25,7 @@ impl Priority {
         }
     }
 
+    #[cfg(test)]
     pub fn token(self) -> Option<&'static str> {
         match self {
             Priority::P1 => Some("!p1"),
@@ -64,6 +65,8 @@ pub struct ParsedTask {
     pub status: TaskStatus,
     pub priority: Priority,
     pub due_date: Option<String>,
+    pub planned_date: Option<String>,
+    pub raw: String,
     pub tags: Vec<String>,
     pub text: String,
 }
@@ -133,7 +136,7 @@ pub fn is_iso_date(s: &str) -> bool {
 }
 
 fn is_tag_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_' || c == '-'
+    c.is_alphanumeric() || c == '_' || c == '-'
 }
 
 /// Trả về tag hợp lệ ở đầu token "#tag..." (nếu có) và cờ cho biết toàn bộ token là tag.
@@ -153,9 +156,10 @@ fn push_unique(v: &mut Vec<String>, s: &str) {
 }
 
 /// Bóc token !pN, @YYYY-MM-DD, #tag khỏi nội dung task.
-pub fn parse_task_body(body: &str) -> (Priority, Option<String>, Vec<String>, String) {
+pub fn parse_task_body(body: &str) -> (Priority, Option<String>, Option<String>, Vec<String>, String) {
     let mut priority = Priority::None;
     let mut due = None;
+    let mut planned = None;
     let mut tags = Vec::new();
     let mut clean: Vec<&str> = Vec::new();
     for tok in body.split_whitespace() {
@@ -163,6 +167,10 @@ pub fn parse_task_body(body: &str) -> (Priority, Option<String>, Vec<String>, St
             if priority == Priority::None {
                 priority = p;
             }
+            continue;
+        }
+        if let Some(d) = tok.strip_prefix("plan:").filter(|s| is_iso_date(s)) {
+            planned.get_or_insert_with(|| d.to_string());
             continue;
         }
         if let Some(d) = tok.strip_prefix('@') {
@@ -181,18 +189,20 @@ pub fn parse_task_body(body: &str) -> (Priority, Option<String>, Vec<String>, St
         }
         clean.push(tok);
     }
-    (priority, due, tags, clean.join(" "))
+    (priority, due, planned, tags, clean.join(" "))
 }
 
 pub fn parse_task_line(line: &str, line_index: usize) -> Option<ParsedTask> {
     let parts = split_task_line(line)?;
-    let (priority, due_date, tags, text) = parse_task_body(parts.body);
+    let (priority, due_date, planned_date, tags, text) = parse_task_body(parts.body);
     Some(ParsedTask {
         line_index,
         indent: parts.indent,
         status: status_from_char(parts.status_char),
         priority,
         due_date,
+        planned_date,
+        raw: line.trim_end_matches('\r').to_string(),
         tags,
         text,
     })
@@ -248,6 +258,7 @@ pub struct ParsedFile {
 }
 
 impl ParsedFile {
+    #[cfg(test)]
     pub fn pending_count(&self) -> u32 {
         self.tasks
             .iter()

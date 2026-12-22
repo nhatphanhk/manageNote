@@ -1,12 +1,13 @@
 // Trạng thái ứng dụng (Svelte 5 runes) + các hành động điều phối Editor <-> Rust core.
 import { api, errorText, isTauri, onEvent } from "../ipc";
-import type { AppConfig, DaySummary, ExternalChangePayload, NotePayload, Priority, TaskEntry, TaskFilter } from "../types";
+import type { AppConfig, DaySummary, ExternalChangePayload, NotePayload, Priority, TaskEntry, TaskFilter, TrashItem } from "../types";
 import { dateFromKey, todayStr } from "../dates";
-import { parseContent, setPriorityLine, splitTaskLine, toggleTaskLine } from "../taskSyntax";
+import { parseContent, setPriorityLine, toggleTaskLine } from "../taskSyntax";
+import { capture, changeLine, checkLine, draftFor, editBody, renameHeading, taskBody, type TaskDraft } from "../planner";
 import { renderMarkdown } from "../markdown";
 import type { NoteEditorController } from "../editor";
 
-export type ModalKind = "palette" | "capture" | "search" | "jump" | "newNote" | "help" | "settings";
+export type ModalKind = "palette" | "capture" | "search" | "jump" | "newNote" | "help" | "settings" | "library" | "calendar" | "trash";
 
 class AppStore {
   ready = $state(false);
@@ -27,7 +28,15 @@ class AppStore {
   viewMonth = $state(new Date().getMonth() + 1);
   monthDays = $state<DaySummary[]>([]);
   tasks = $state<TaskEntry[]>([]);
-  taskFilter = $state<TaskFilter>("all");
+  taskFilter = $state<TaskFilter>("context");
+  tagsFilter = $state("");
+  completed = $state<TaskEntry[]>([]);
+  busy = $state(false);
+  titles = $state<Record<string,string>>({});
+  pinned = $state<string[]>([]);
+  deleted = $state<TrashItem[]>([]);
+  undo = $state<TrashItem | null>(null);
+  actionError = $state("");
   oldPendingCount = $state(0);
   notes = $state<string[]>([]);
 
@@ -58,12 +67,14 @@ export function focusEditor() {
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 export function toast(msg: string, ms = 2600) {
+  store.undo = null;
   store.toastMsg = msg;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (store.toastMsg = null), ms);
 }
 
 export function openModal(kind: ModalKind) {
+  store.actionError = "";
   store.modal = kind;
 }
 
@@ -76,6 +87,7 @@ export function closeModal() {
 
 // ------------------------------------------------------------------ Autosave
 
+let persisted: string | null = null;
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 let saveChain: Promise<void> = Promise.resolve();
 
@@ -96,13 +108,14 @@ export function flushSave(): Promise<void> {
     store.dirty = false;
     store.saving = true;
     try {
-      const r = await api.saveNote(key, content);
+      const r = await api.saveNote(key, content, persisted);
+      persisted = content;
       if (store.note?.fileKey === key) {
         store.note.exists = true;
         store.note.modifiedAtMs = r.modifiedAtMs;
       }
       store.saveError = null;
-      scheduleSideRefresh();
+      scheduleSideRefresh(0);
     } catch (e) {
       store.dirty = true;
       store.saveError = errorText(e);
@@ -132,46 +145,65 @@ function computeStats() {
 
 function showNote(p: NotePayload, lineIndex?: number) {
   const { content, ...meta } = p;
+  persisted = p.exists ? content : null;
+  store.saveError = null;
   store.note = meta;
+  store.taskFilter = "context";
+  store.tagsFilter = "";
   store.dirty = false;
   editor?.setDocument(content, lineIndex);
   computeStats();
   if (lineIndex === undefined) focusEditor();
 }
 
-export async function openDaily(date: string, lineIndex?: number) {
+// Serialize document changes; never replace an unsaved draft after a failed write.
+async function transaction(action: () => Promise<void>): Promise<boolean> {
+  if (store.busy) return false;
+  store.busy = true;
+  store.actionError = "";
   try {
     await flushSave();
-    const createIfMissing = date === todayStr() && (store.config?.behavior.auto_open_today ?? true);
-    const p = await api.loadDailyNote(date, createIfMissing);
-    showNote(p, lineIndex);
-    const y = +date.slice(0, 4);
-    const m = +date.slice(5, 7);
-    if (y !== store.viewYear || m !== store.viewMonth) {
-      store.viewYear = y;
-      store.viewMonth = m;
-    }
-    if (createIfMissing) scheduleSideRefresh(0);
-    else void refreshMonth();
-  } catch (e) {
-    toast(errorText(e), 4000);
+    if (store.dirty || store.saveError) throw new Error(store.saveError || "Chưa lưu được ghi chú.");
+    await action();
+    return true;
+  } catch (error) {
+    store.actionError = errorText(error);
+    toast(store.actionError, 5000);
+    scheduleSideRefresh(0);
+    return false;
+  } finally {
+    store.busy = false;
   }
 }
 
-export async function openNote(fileKey: string, lineIndex?: number) {
-  if (store.note?.fileKey === fileKey) {
-    if (lineIndex !== undefined) editor?.goToLine(lineIndex);
-    else focusEditor();
-    return;
-  }
-  const d = dateFromKey(fileKey, store.dailyFolder);
-  if (d) return openDaily(d, lineIndex);
-  try {
-    await flushSave();
-    showNote(await api.loadNote(fileKey), lineIndex);
-  } catch (e) {
-    toast(errorText(e), 4000);
-  }
+async function loadDay(date: string, lineIndex?: number, create = true) {
+  const make = create && date === todayStr() && (store.config?.behavior.auto_open_today ?? true)
+    && !store.deleted.some(t => t.lineIndex === null && dateFromKey(t.fileKey, store.dailyFolder) === date);
+  const p = await api.loadDailyNote(date, make);
+  if (store.dirty) throw new Error("Ghi chú đang được sửa, hãy thử lại.");
+  showNote(p, lineIndex);
+  store.viewYear = +date.slice(0,4);
+  store.viewMonth = +date.slice(5,7);
+  await refreshMonth();
+  if (make) void refreshNotes();
+}
+
+export function openDaily(date: string, lineIndex?: number) {
+  return transaction(() => loadDay(date,lineIndex));
+}
+
+export function openNote(fileKey: string, lineIndex?: number) {
+  return transaction(async () => {
+    if (store.note?.fileKey === fileKey) {
+      if (lineIndex !== undefined) editor?.goToLine(lineIndex);
+      else focusEditor();
+      return;
+    }
+    const date = dateFromKey(fileKey, store.dailyFolder);
+    if (date) return loadDay(date,lineIndex);
+    const note = await api.loadNote(fileKey);
+    if (!store.dirty) showNote(note,lineIndex);
+  });
 }
 
 export const goToday = () => openDaily(todayStr());
@@ -195,36 +227,59 @@ export function shiftMonth(delta: number) {
 
 // ------------------------------------------------------------------ Side panel data
 
+let monthSeq = 0, taskSeq = 0, noteSeq = 0;
 export async function refreshMonth() {
+  const seq = ++monthSeq;
   try {
-    store.monthDays = await api.getMonthActivity(store.viewYear, store.viewMonth);
-  } catch (e) {
-    toast(errorText(e));
-  }
+    const days = await api.getMonthActivity(store.viewYear, store.viewMonth);
+    if (seq === monthSeq) store.monthDays = days;
+  } catch (e) { toast(errorText(e)); }
 }
 
 export async function refreshTasks() {
+  const seq = ++taskSeq;
   try {
-    const [list, old] = await Promise.all([api.getTaskOverview(store.taskFilter), api.getTaskOverview("old")]);
+    const [list, done] = await Promise.all([api.getTaskOverview("all"), api.getTaskOverview("done")]);
+    if (seq !== taskSeq) return;
     store.tasks = list;
-    store.oldPendingCount = old.length;
-  } catch (e) {
-    toast(errorText(e));
-  }
+    store.completed = done;
+    store.oldPendingCount = list.filter(t => t.fileDate && (t.plannedDate ?? t.fileDate) < store.today).length;
+  } catch (e) { toast(errorText(e)); }
+}
+
+function pinKey() { return "manageNote.pins.v1:" + store.config?.vault.path; }
+export function togglePin(key: string) {
+  const pins = store.pinned.includes(key) ? store.pinned.filter(k => k !== key) : [key,...store.pinned];
+  try {
+    localStorage.setItem(pinKey(), JSON.stringify(pins));
+    store.pinned = pins;
+  } catch (e) { toast(errorText(e)); }
+}
+async function loadLibrary() {
+  store.undo = null;
+  store.deleted = [];
+  store.pinned = [];
+  try {
+    store.deleted = await api.listTrash();
+    store.pinned = JSON.parse(localStorage.getItem(pinKey()) || "[]");
+  } catch (e) { toast(errorText(e)); }
 }
 
 export async function refreshNotes() {
+  const seq = ++noteSeq;
   try {
-    store.notes = await api.listNotes();
-  } catch {
-    /* không quan trọng */
-  }
+    const [keys,titles] = await Promise.all([api.listNotes(),api.titles()]);
+    if (seq !== noteSeq) return;
+    store.notes = keys;
+    store.titles = titles;
+    const current = store.note?.fileKey;
+    if (current && titles[current] && store.note) store.note.title = titles[current];
+  } catch (e) { toast(errorText(e)); }
 }
 
 export function refreshSide() {
   return Promise.all([refreshMonth(), refreshTasks(), refreshNotes()]);
 }
-
 let sideTimer: ReturnType<typeof setTimeout> | undefined;
 export function scheduleSideRefresh(ms = 250) {
   clearTimeout(sideTimer);
@@ -233,95 +288,126 @@ export function scheduleSideRefresh(ms = 250) {
 
 export function setTaskFilter(f: TaskFilter) {
   store.taskFilter = f;
-  void refreshTasks();
+  store.tagsFilter = "";
+  if (!store.sidePanelOpen) toggleSidePanel();
 }
 
-// ------------------------------------------------------------------ Task actions (Task Panel)
-
-/**
- * Sửa task: nếu task nằm trong note đang mở thì sửa ngay trong Editor (giữ nguyên undo & con trỏ,
- * không xung đột với nội dung chưa lưu) rồi lưu; ngược lại gọi Rust sửa trực tiếp file .md.
- */
-async function mutateTask(task: TaskEntry, local: (l: string) => string, remote: () => Promise<unknown>) {
-  try {
-    if (store.note?.fileKey === task.fileKey && editor) {
-      const line = editor.lineText(task.lineIndex);
-      if (line === null || !splitTaskLine(line)) {
-        await flushSave();
-        throw new Error("Task đã thay đổi vị trí, hãy thử lại");
-      }
-      editor.editLine(task.lineIndex, local);
-      await flushSave();
-    } else {
-      await flushSave();
-      await remote();
-    }
-  } catch (e) {
-    toast(errorText(e), 4000);
-  }
-  await refreshSide();
-}
-
-export function toggleTask(task: TaskEntry) {
-  if (task.status === "migrated") return toast("Task đã được chuyển tiếp (- [>])");
-  return mutateTask(task, toggleTaskLine, () => api.toggleTaskAt(task.fileKey, task.lineIndex));
-}
-
-export function setTaskPriority(task: TaskEntry, p: Priority) {
-  return mutateTask(task, (l) => setPriorityLine(l, p), () => api.setTaskPriority(task.fileKey, task.lineIndex, p));
-}
-
-async function resyncCurrent(keys: string[], contentForKey?: Record<string, string>) {
-  const key = store.note?.fileKey;
-  if (!key || !keys.includes(key) || !editor) return;
-  if (store.dirty) {
-    toast("File đang mở vừa bị thay đổi bên ngoài — nội dung trong app sẽ được giữ và ghi đè khi lưu.", 5000);
-    return;
-  }
-  const content = contentForKey?.[key] ?? (await api.loadNote(key)).content;
-  editor.syncContent(content);
-  store.note = { ...store.note!, exists: true };
+function syncOpen(key: string, content: string, modifiedAtMs: number) {
+  if (store.note?.fileKey !== key) return;
+  persisted = content;
+  store.note.exists = true;
+  store.note.modifiedAtMs = modifiedAtMs;
+  editor?.syncContent(content.replace(/\r\n/g,"\n"));
   computeStats();
 }
 
-export async function carryOver() {
-  try {
-    await flushSave();
-    const today = todayStr();
-    const r = await api.carryOverTasks(today);
-    toast(r.movedCount ? "Đã chuyển " + r.movedCount + " việc tồn đọng sang hôm nay" : "Không có việc tồn đọng");
-    if (store.note?.fileKey === r.targetFileKey) await resyncCurrent(r.changedKeys, { [r.targetFileKey]: r.updatedContent });
-    else if (r.movedCount) {
-      await resyncCurrent(r.changedKeys);
-      if (store.noteDate !== today) await openDaily(today);
-    }
-  } catch (e) {
-    toast(errorText(e), 4000);
-  }
-  await refreshSide();
+async function source(key: string) {
+  if (store.note?.fileKey !== key) return (await api.loadNote(key)).content;
+  return persisted ?? editor!.getContent();
 }
 
-export async function quickCapture(text: string, asTask: boolean, priority: Priority) {
-  try {
-    await flushSave();
-    const p = await api.quickCapture(text, asTask, priority);
-    await resyncCurrent([p.fileKey], { [p.fileKey]: p.content });
-    toast(asTask ? "Đã thêm task vào hôm nay" : "Đã ghi nhanh vào hôm nay");
-  } catch (e) {
-    toast(errorText(e), 4000);
-  }
-  scheduleSideRefresh(0);
+async function rewrite(key: string, update: (content: string) => string) {
+  const before = await source(key);
+  const expected = store.note?.fileKey === key ? persisted : before;
+  const after = update(before);
+  const {modifiedAtMs} = await api.saveNote(key,after,expected);
+  syncOpen(key,after,modifiedAtMs);
 }
 
-export async function createNote(title: string) {
-  try {
-    await flushSave();
-    const p = await api.createStandaloneNote("", title);
+async function mutate(key: string, update: (content: string) => string) {
+  return transaction(async () => {
+    await rewrite(key, update);
+    await refreshSide();
+  });
+}
+
+function updateTask(t: TaskEntry, fn: (raw:string) => string) {
+  return mutate(t.fileKey, c => changeLine(c,t,fn));
+}
+export const toggleTask = (t: TaskEntry) => updateTask(t,toggleTaskLine);
+export const setTaskPriority = (t: TaskEntry,p: Priority) => updateTask(t,l=>setPriorityLine(l,p));
+export const renameNote = (key: string,title: string) => mutate(key,c=>renameHeading(c,title));
+
+export function saveTask(draft: TaskDraft, t?: TaskEntry) {
+  if (t) return updateTask(t,l => editBody(l,draft));
+  return mutate(store.note!.fileKey,c=>capture(c,taskBody(draft),true,!!store.noteDate));
+}
+
+export function quickCapture(text: string, asTask: boolean, priority: Priority) {
+  if (asTask) return saveTask({...draftFor(),name:text,priority});
+  return mutate(store.note!.fileKey,c=>capture(c,text,false,!!store.noteDate));
+}
+
+export function createNote(title: string) {
+  return transaction(async () => {
+    const p = await api.createStandaloneNote("",title);
     showNote(p, p.content.split("\n").length - 1);
-    void refreshNotes();
-  } catch (e) {
-    toast(errorText(e), 4000);
+    await refreshSide();
+  });
+}
+
+export function removeItem(key: string, task?: TaskEntry) {
+  return transaction(async () => {
+    const before = await source(key);
+    if (task) checkLine(before,task);
+    const item = await api.trash(key,before,task?.lineIndex ?? null);
+    store.deleted.unshift(item);
+    if (store.note?.fileKey === key) {
+      if (task) {
+        const p = await api.loadNote(key);
+        syncOpen(key,p.content,p.modifiedAtMs);
+      } else await loadDay(todayStr(),undefined,false);
+    }
+    await refreshSide();
+    toast(task ? "Đã xóa công việc" : "Đã xóa ghi chú", 8000);
+    store.undo = item;
+  });
+}
+
+export function restoreItem(item: TrashItem) {
+  return transaction(async () => {
+    const key = await api.restore(item.id);
+    store.deleted = store.deleted.filter(t => t.id !== item.id);
+    if (key === store.note?.fileKey) {
+      const p = await api.loadNote(key);
+      syncOpen(key,p.content,p.modifiedAtMs);
+    }
+    await refreshSide();
+    toast("Đã khôi phục vào " + (store.titles[key] || dateFromKey(key,store.dailyFolder) || key));
+  });
+}
+
+// Bulk shortcut reschedules pending daily work without copying it out of its source.
+export function carryOver() {
+  return transaction(async () => {
+    const byKey = new Map<string,TaskEntry[]>();
+    for (const t of store.tasks) {
+      if (!t.fileDate || (t.plannedDate ?? t.fileDate) >= store.today) continue;
+      if (!byKey.has(t.fileKey)) byKey.set(t.fileKey,[]);
+      byKey.get(t.fileKey)!.push(t);
+    }
+    let count = 0;
+    for (const [key,list] of byKey) {
+      await rewrite(key, c => list.reduce((content,t) => changeLine(content,t,l => editBody(l,{...draftFor(t),plan:store.today})),c));
+      count += list.length;
+    }
+    await refreshSide();
+    toast("Đã lên lịch hôm nay cho " + count + " việc");
+  });
+}
+
+async function resyncCurrent(keys: string[]) {
+  const key = store.note?.fileKey;
+  if (!key || !keys.includes(key) || store.busy) return;
+  if (store.dirty || store.saving) {
+    toast("Tệp đã thay đổi bên ngoài. Bản nháp vẫn được giữ.", 5000);
+    return;
   }
+  try {
+    const previous = persisted;
+    const p = await api.loadNote(key);
+    if (previous === persisted && !store.busy && !store.dirty && !store.saving) syncOpen(key,p.content,p.modifiedAtMs);
+  } catch (e) { toast(errorText(e)); }
 }
 
 // ------------------------------------------------------------------ UI & config
@@ -351,8 +437,7 @@ export function toggleSidePanel() {
 }
 
 export function toggleCalendar() {
-  store.calendarCollapsed = !store.calendarCollapsed;
-  persistUiConfig();
+  openModal("calendar");
 }
 
 export function togglePreview() {
@@ -375,8 +460,10 @@ export async function saveSettings(cfg: AppConfig) {
   editor?.reconfigure({ fontSize: saved.editor.font_size, tabSize: saved.editor.tab_size, lineNumbers: saved.editor.show_line_numbers });
   if (locationChanged) {
     store.note = null;
+    persisted = null;
     editor?.setDocument("");
     computeStats();
+    await loadLibrary();
     await goToday();
   }
   await refreshSide();
@@ -401,6 +488,7 @@ export async function init() {
   } catch (e) {
     toast("Không đọc được cấu hình: " + errorText(e), 5000);
   }
+  await loadLibrary();
   await goToday();
   await refreshSide();
   store.ready = true;

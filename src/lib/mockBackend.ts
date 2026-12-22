@@ -1,11 +1,8 @@
 // Mock backend chỉ dùng khi chạy UI trên trình duyệt (không có Tauri). Không được đóng gói vào
 // luồng chính của bản desktop (được import động trong ipc.ts).
-import type { AppConfig, DaySummary, NotePayload, Priority, SearchHit, TaskEntry } from "./types";
-import { addDays, dailyKey, dateFromKey, timeHHmm, todayStr, weekdayVi } from "./dates";
-import {
-  extractCarryOver, fold, insertUnderHeading, parseContent, parseTaskLine, priorityFromToken,
-  setPriorityLine, splitTaskLine, toggleTaskLine, truncateChars,
-} from "./taskSyntax";
+import type { AppConfig, DaySummary, NotePayload, Priority, SearchHit, TaskEntry, TrashItem } from "./types";
+import { addDays, dailyKey, dateFromKey, todayStr, weekdayVi } from "./dates";
+import { fold, parseContent, parseTaskLine, truncateChars } from "./taskSyntax";
 
 const STORE_KEY = "manageNote.mockVault.v1";
 const TEMPLATE = "---\ndate: {{date}}\n---\n# {{date}} — {{weekday}}\n\n## Trọng tâm hôm nay\n\n## Ghi chú nhanh\n";
@@ -17,7 +14,8 @@ const defaultConfig = (): AppConfig => ({
   ui: { theme: "system", side_panel_open: true, side_panel_width: 372, calendar_collapsed: false },
 });
 
-interface Store { files: Record<string, { content: string; mtime: number }>; config: AppConfig }
+interface Deleted { item: TrashItem; original: string; remaining?: string }
+interface Store { trash?: Deleted[]; files: Record<string, { content: string; mtime: number }>; config: AppConfig }
 
 function render(date: string) {
   return TEMPLATE.replaceAll("{{date}}", date).replaceAll("{{weekday}}", weekdayVi(date));
@@ -73,23 +71,6 @@ function write(key: string, content: string) {
   return store.files[key].mtime;
 }
 
-function replaceLine(content: string, idx: number, f: (l: string) => string): string {
-  const lines = content.split("\n");
-  if (idx >= (content.endsWith("\n") ? lines.length - 1 : lines.length)) throw new Error("Dòng không tồn tại");
-  lines[idx] = f(lines[idx]);
-  return lines.join("\n");
-}
-
-function entryAt(key: string, content: string, idx: number): TaskEntry {
-  const t = parseTaskLine(content.split("\n")[idx] ?? "", idx);
-  if (!t) throw new Error("Dòng này không phải task");
-  const fd = dateFromKey(key);
-  return {
-    id: key + "::" + idx, fileKey: key, fileDate: fd, lineIndex: idx, status: t.status, priority: t.priority,
-    dueDate: t.dueDate, tags: t.tags, text: t.text, isOldUnfinished: t.status === "pending" && !!fd && fd < todayStr(),
-  };
-}
-
 function summary(date: string): DaySummary {
   const key = dailyKey(date);
   const s: DaySummary = { date, fileKey: key, exists: false, totalTasks: 0, pendingTasks: 0, doneTasks: 0, p1Count: 0, p2Count: 0, p3Count: 0, noteLineCount: 0, wordCount: 0, tags: [], snippet: "" };
@@ -123,7 +104,10 @@ const handlers: Record<string, (a: Args) => unknown> = {
     return { fileKey: key, title: titleFor(key, content), content, exists: false, modifiedAtMs: 0 };
   },
   load_note: ({ fileKey }) => read(fileKey),
-  save_note: ({ fileKey, content }) => ({ modifiedAtMs: write(fileKey, content) }),
+  save_note: ({ fileKey, content, expected }) => {
+    if ((store.files[fileKey]?.content ?? null) !== expected) throw new Error("Ghi chú đã thay đổi bên ngoài. Hãy giữ bản nháp và kiểm tra lại tệp.");
+    return {modifiedAtMs: write(fileKey, content)};
+  },
   create_standalone_note: ({ slug, title }) => {
     const base = fold(String(slug || title)).replace(/[^a-z0-9_]+/g, "-").replace(/^-+|-+$/g, "") || "ghi-chu";
     let key = "notes/" + base + ".md";
@@ -131,18 +115,45 @@ const handlers: Record<string, (a: Args) => unknown> = {
     write(key, "# " + (title || base) + "\n\n");
     return read(key);
   },
-  quick_capture: ({ text, asTask, priority }) => {
-    const clean = String(text).split(/\s+/).filter(Boolean).join(" ");
-    if (!clean) throw new Error("Nội dung trống");
-    const t = todayStr();
-    const key = dailyKey(t);
-    const content = store.files[key]?.content ?? render(t);
-    const hasPrio = clean.split(" ").some((x) => priorityFromToken(x));
-    const next = asTask
-      ? insertUnderHeading(content, "## Trọng tâm hôm nay", ["- [ ] " + clean + (priority !== "none" && !hasPrio ? " !" + priority : "")], true)
-      : insertUnderHeading(content, "## Ghi chú nhanh", ["- " + timeHHmm() + " " + clean], true);
-    write(key, next);
-    return read(key);
+  note_titles: () => Object.fromEntries(Object.entries(store.files).filter(([k]) => k.startsWith("notes/")).map(([k,f]) => [k,titleFor(k,f.content)])),
+  list_trash: () => (store.trash ?? []).map(t => t.item),
+  trash_item: ({ fileKey, expected, lineIndex }) => {
+    const note = read(fileKey);
+    if (note.content !== expected) throw new Error("Ghi chú đã thay đổi.");
+    const lines = note.content.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+    const task = lineIndex === null ? null : parseTaskLine((lines[lineIndex] || "").trimEnd(),lineIndex);
+    if (lineIndex !== null && !task) throw new Error("Không tìm thấy việc.");
+    const item: TrashItem = { id: crypto.randomUUID(), deletedAt: Date.now(), fileKey, lineIndex, title: task?.text ?? note.title };
+    const original = task ? lines.splice(lineIndex,1)[0] : note.content;
+    const remaining = task ? lines.join("") : undefined;
+    (store.trash ??= []).unshift({item, original, remaining});
+    if (remaining === undefined) delete store.files[fileKey];
+    else store.files[fileKey] = {content: remaining, mtime: Date.now()};
+    persist();
+    return item;
+  },
+  restore_item: ({ id }) => {
+    const record = store.trash?.find(t => t.item.id === id);
+    if (!record) throw new Error("Không tìm thấy mục đã xóa.");
+    const {fileKey, lineIndex} = record.item;
+    const current = store.files[fileKey]?.content;
+    let content = record.original;
+    if (lineIndex === null) {
+      if (current !== undefined) throw new Error("Đã có ghi chú cùng tên. Bản đã xóa vẫn được giữ.");
+    } else {
+      if (current === undefined) throw new Error("Hãy khôi phục ghi chú gốc trước.");
+      if (current === record.remaining) {
+        const parts = current.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+        parts.splice(lineIndex,0,content);
+        content = parts.join("");
+      } else {
+        if (current.split(/\r?\n/).includes(content.trimEnd())) throw new Error("Đã có việc giống hệt trong ghi chú.");
+        content = current + (current && !current.endsWith("\n") ? "\n" : "") + content;
+      }
+    }
+    store.trash = store.trash?.filter(t => t.item.id !== id);
+    write(fileKey, content);
+    return fileKey;
   },
   list_notes: () => {
     const keys = Object.keys(store.files);
@@ -158,49 +169,17 @@ const handlers: Record<string, (a: Args) => unknown> = {
     for (const [key, f] of Object.entries(store.files)) {
       if (key.startsWith("templates/")) continue;
       const fd = dateFromKey(key);
+      const rawLines = f.content.split(/\r?\n/);
       for (const t of parseContent(f.content).tasks) {
         const old = t.status === "pending" && !!fd && fd < today;
         const keep = filter === "done" ? t.status === "done" : filter === "old" ? old
           : filter === "p1" || filter === "p2" || filter === "p3" ? t.status === "pending" && t.priority === filter
           : t.status === "pending";
-        if (keep) out.push({ id: key + "::" + t.lineIndex, fileKey: key, fileDate: fd, lineIndex: t.lineIndex, status: t.status, priority: t.priority, dueDate: t.dueDate, tags: t.tags, text: t.text, isOldUnfinished: old });
+        if (keep) out.push({ id: key + "::" + t.lineIndex, fileKey: key, fileDate: fd, lineIndex: t.lineIndex, status: t.status, priority: t.priority, plannedDate: t.plannedDate, raw: rawLines[t.lineIndex], dueDate: t.dueDate, tags: t.tags, text: t.text, isOldUnfinished: old });
       }
     }
     if (filter === "done") return out.sort((a, b) => (b.fileDate ?? "").localeCompare(a.fileDate ?? ""));
     return out.sort((a, b) => RANK[a.priority] - RANK[b.priority] || (a.dueDate ?? "9").localeCompare(b.dueDate ?? "9") || (a.fileDate ?? "9").localeCompare(b.fileDate ?? "9") || a.lineIndex - b.lineIndex);
-  },
-  toggle_task_at: ({ fileKey, lineIndex }) => {
-    const c = read(fileKey).content;
-    if (!splitTaskLine(c.split("\n")[lineIndex] ?? "")) throw new Error("Dòng này không phải task");
-    const u = replaceLine(c, lineIndex, toggleTaskLine);
-    write(fileKey, u);
-    return entryAt(fileKey, u, lineIndex);
-  },
-  set_task_priority: ({ fileKey, lineIndex, priority }) => {
-    const c = read(fileKey).content;
-    if (!splitTaskLine(c.split("\n")[lineIndex] ?? "")) throw new Error("Dòng này không phải task");
-    const u = replaceLine(c, lineIndex, (l) => setPriorityLine(l, priority));
-    write(fileKey, u);
-    return entryAt(fileKey, u, lineIndex);
-  },
-  carry_over_tasks: ({ targetDate }) => {
-    const changed: string[] = [];
-    const carried: string[] = [];
-    let moved = 0;
-    const sources = Object.keys(store.files).map((k) => [k, dateFromKey(k)] as const).filter(([, d]) => d && d < targetDate).sort((a, b) => a[1]!.localeCompare(b[1]!));
-    for (const [key, d] of sources) {
-      const [u, c] = extractCarryOver(store.files[key].content, d!);
-      if (!c.length) continue;
-      moved += c.filter((l) => l.startsWith("- [ ]")).length;
-      write(key, u);
-      changed.push(key);
-      carried.push(...c);
-    }
-    const tkey = dailyKey(targetDate);
-    const updated = insertUnderHeading(store.files[tkey]?.content ?? render(targetDate), "## Trọng tâm hôm nay", carried, false);
-    if (moved || !store.files[tkey]) write(tkey, updated);
-    changed.push(tkey);
-    return { movedCount: moved, targetFileKey: tkey, updatedContent: updated, changedKeys: changed };
   },
   search_vault: ({ query, limit }) => {
     const q = fold(String(query).trim());
@@ -223,7 +202,12 @@ const handlers: Record<string, (a: Args) => unknown> = {
 export async function mockInvoke<T>(cmd: string, args: Args): Promise<T> {
   const h = handlers[cmd];
   if (!h) throw new Error("mock: lệnh không hỗ trợ " + cmd);
-  return structuredClone(h(args)) as T;
+  try { return structuredClone(h(args)) as T; }
+  catch (error) {
+    const snapshot = localStorage.getItem(STORE_KEY);
+    if (snapshot) store = JSON.parse(snapshot) as Store;
+    throw error;
+  }
 }
 
 // Cho phép giả lập thay đổi từ bên ngoài trong console: window.__mockExternalEdit(key, content)
