@@ -77,7 +77,7 @@ impl Default for UiConfig {
     fn default() -> Self {
         Self {
             theme: "system".into(),
-            side_panel_open: true,
+            side_panel_open: false,
             side_panel_width: 372,
             calendar_collapsed: false,
         }

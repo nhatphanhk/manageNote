@@ -16,7 +16,7 @@
   import { commandForCombo } from "./lib/commands";
   import { comboFromEvent, isComposing } from "./lib/shortcuts";
   import {
-    focusEditor, restoreItem, togglePin, getEditor, goToday, init, openModal, shiftDay, store, toggleSidePanel, togglePreview,
+    focusEditor, restoreItem, togglePin, goToday, init, openModal, shiftDay, store, toggleSidePanel, toggleRawMode,
   } from "./lib/stores/appState.svelte";
 
   onMount(() => {
@@ -46,7 +46,6 @@
     store.saveError ? "Lỗi lưu" : store.saving ? "Đang lưu…" : store.dirty ? "Chưa lưu" : store.note?.exists ? "Đã lưu" : "Ghi chú mới",
   );
   const isToday = $derived(store.noteDate === store.today);
-  const keepFocus = (e: MouseEvent) => e.preventDefault();
 </script>
 
 <svelte:window onkeydowncapture={onGlobalKey} />
@@ -57,26 +56,26 @@
     <button onclick={() => openModal("library")}><Icon name="library"/> Ghi chú</button>
     <div class="date-nav">
       <button aria-label="Ngày trước" onclick={() => shiftDay(-1)}><Icon name="left"/></button>
-      <button onclick={() => openModal("calendar")} aria-label="Mở lịch" title="Chọn ngày"><Icon name="calendar"/> {shortDate(store.noteDate ?? store.today,true)}</button>
+      <button onclick={() => openModal("calendar")} aria-label="Mở lịch" title="Chọn ngày"><Icon name="calendar"/> {shortDate(store.noteDate ?? store.today, true)}</button>
       <button aria-label="Ngày sau" onclick={() => shiftDay(1)}><Icon name="right"/></button>
     </div>
     <button class:on={isToday} onclick={goToday} title="Hôm nay (Ctrl+T)">Hôm nay</button>
     <span class="spacer"></span>
     <button aria-label="Tìm kiếm" title="Tìm ghi chú và việc (Ctrl+Shift+F)" onclick={() => openModal("search")}><Icon name="search"/><span class="long">Tìm kiếm</span></button>
-    <button class="primary" onclick={() => openModal("capture")} disabled={!store.ready} title="Ctrl+Shift+N"><Icon name="plus"/>Ghi nhanh</button>
-    <button aria-label="Ẩn hoặc hiện công việc" title="Bảng việc (Ctrl+B)" class:on={store.sidePanelOpen} onclick={toggleSidePanel}><Icon name="panel"/></button>
-    <button aria-label="Cài đặt" onclick={() => openModal("settings")}><Icon name="settings"/></button>
+    <button class="primary" onclick={() => openModal("capture")} disabled={!store.ready} title="Ghi nhanh vào hôm nay (Ctrl+Shift+N)"><Icon name="plus"/>Ghi nhanh</button>
+    <button aria-label="Ẩn hoặc hiện bảng công việc" title="Bảng công việc (Ctrl+J)" class:on={store.sidePanelOpen} onclick={toggleSidePanel}><Icon name="panel"/></button>
+    <button aria-label="Cài đặt" title="Cài đặt (Ctrl+,)" onclick={() => openModal("settings")}><Icon name="settings"/></button>
   </header>
   <div class="main" class:no-side={!store.sidePanelOpen}>
-    <section class="pane-editor" inert={!store.ready || store.busy}>
+    <section class="pane-editor" class:focus-mode={!store.sidePanelOpen} inert={!store.ready || store.busy}>
       <div class="note-head">
-        <button aria-label="Ghim ghi chú" title="Ghim hoặc bỏ ghim" class:on={store.pinned.includes(store.note?.fileKey ?? "")} onclick={()=>store.note && togglePin(store.note.fileKey)}><Icon name="pin"/></button>
+        <button aria-label="Ghim ghi chú" title="Ghim hoặc bỏ ghim" class:on={store.pinned.includes(store.note?.fileKey ?? "")} onclick={() => store.note && togglePin(store.note.fileKey)}><Icon name="pin"/></button>
         <strong title={store.note?.fileKey}>{store.note?.title ?? "…"}</strong>
         <div class="toolbar">
-          <button title="Đánh dấu việc (Ctrl+Enter)" onmousedown={keepFocus} onclick={() => getEditor()?.toggleTask()}><Icon name="check"/></button>
-          <button title="Chèn giờ" onmousedown={keepFocus} onclick={() => getEditor()?.insertTime()}><Icon name="clock"/></button>
-          <button title="Xem trước Markdown" class:on={store.previewOpen} onmousedown={keepFocus} onclick={togglePreview}><Icon name="eye"/></button>
-          <button title="Tất cả lệnh (Ctrl+K)" aria-label="Tất cả lệnh" onclick={()=>openModal("palette")}><Icon name="more"/></button>
+          {#if store.rawMode}
+            <button class="raw-badge on" title="Quay về chế độ trực quan (Ctrl+M)" onclick={toggleRawMode}>Markdown gốc</button>
+          {/if}
+          <button title="Tất cả lệnh (Ctrl+K)" aria-label="Tất cả lệnh" onclick={() => openModal("palette")}><Icon name="more"/></button>
         </div>
       </div>
       <NoteEditor/>
@@ -91,8 +90,9 @@
     <span>{store.noteStats.done}/{store.noteStats.total} việc xong</span>
     <span class="spacer"></span>
     {#if store.isBrowserMock}<span class="muted">Dữ liệu thử trên trình duyệt</span>{/if}
-    <button onclick={()=>openModal("palette")}>Ctrl K · Lệnh</button>
-    <button onclick={()=>openModal("help")}>F1 · Phím tắt</button>
+    <button onclick={toggleSidePanel} title="Ẩn / hiện bảng công việc">Ctrl J · Công việc</button>
+    <button onclick={() => openModal("palette")}>Ctrl K · Lệnh</button>
+    <button onclick={() => openModal("help")}>F1 · Phím tắt</button>
   </footer>
   {#if store.modal === "library" || store.modal === "trash"}<Library />{/if}
   {#if store.modal === "calendar"}<CalendarBox />{/if}

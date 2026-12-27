@@ -44,10 +44,12 @@ describe("Lịch và ghi chú gốc",()=>{
     expect(()=>changeLine(source.replace("# A","# A\n- [ ] Việc khác"),t,toggleTaskLine)).toThrow();
   });
   it("ghi nhanh vào đúng mục và giữ nguyên phần đầu tệp",()=>{
-    const source="---\ndate: 2026-12-26\n---\n# A\n\n## Ghi chú nhanh\n";
+    const source="---\ndate: 2026-12-26\n---\n# A\n\n1. Mục một\n2. Mục hai\n\n## Ghi chú nhanh\n";
     const next = capture(source,"Viết tài liệu",true,false);
     expect(next).toContain("## Công việc\n- [ ] Viết tài liệu");
+    expect(next).toContain("---\ndate: 2026-12-26\n---");
+    expect(next).toContain("1. Mục một\n2. Mục hai");
     expect(renameHeading(next,"B")).toBe(next.replace("# A","# B"));
-    expect(capture(source,"Đã gửi",false,true)).toMatch(/Ghi chú nhanh\n- \d\d:\d\d Đã gửi/);
+    expect(capture(source,"Mai mua cà phê",false,true)).toMatch(/Ghi chú nhanh\n- \d\d:\d\d Mai mua cà phê/);
   });
 });

@@ -1,13 +1,12 @@
 # 04. Thiết kế Giao diện (UI/UX) & Hệ thống Phím tắt
 
-## 1. Triết lý Giao diện: 2 Vùng (2-Pane) Tối giản
+## 1. Triết lý Giao diện: Tập trung viết mặc định + Bảng công việc mở khi cần
 
-Để tối đa hóa diện tích đọc/viết ghi chú và giảm nhiễu thị giác, `manageNote` sử dụng bố cục **chỉ 2 vùng chính**:
+Để tối đa hóa không gian đọc/viết ghi chú và giảm nhiễu thị giác, `manageNote` mặc định mở ở **chế độ Tập trung viết**:
 
-1. **Vùng 1 — Trình soạn thảo Note (Chiếm ~70–75% chiều rộng, hoặc 100% khi ẩn Side Panel):** Không viền rườm rà, hỗ trợ bật/tắt chia đôi Xem trước Markdown (`Ctrl+M`).
-2. **Vùng 2 — Side Panel duy nhất bên phải (`~340–372 px`, ẩn/hiện tức thì bằng `Ctrl+B` / `Ctrl+J`):**
-   - **Khối trên — Calendar tích hợp Daily Notes & Thông tin Note:** Bỏ hoàn toàn danh sách Daily Notes dạng list dài. Mỗi ô ngày trên lịch đại diện trực tiếp cho `daily/YYYY/YYYY-MM-DD.md`, hiển thị sẵn số việc còn lại theo màu ưu tiên và ký hiệu ghi chú, kèm **Thẻ tóm tắt ngày** bên dưới khi chọn hoặc rê chuột qua từng ngày, cùng dải chip gọn cho `notes/` độc lập.
-   - **Khối dưới — Task & Priority Panel:** Lọc nhanh theo độ ưu tiên (`P1`, `P2`, `P3`), việc tồn đọng ngày cũ và kích hoạt `Carry-over`.
+1. **Vùng 1 — Trình soạn thảo trực quan (Căn giữa cửa sổ, tối đa ~740px):** Hiển thị trực tiếp tiêu đề, chữ đậm/nghiêng, danh sách và ô tích công việc ngay khi đặt con trỏ vào dòng (các dấu Markdown luôn ẩn trong khi tệp `.md` gốc được bảo toàn 100%). Hỗ trợ thanh định dạng nổi khi bôi đen chữ, menu chèn nhanh `/` ở đầu dòng trống và chuyển nhanh sang chế độ Markdown gốc bằng `Ctrl+M`.
+2. **Vùng 2 — Bảng công việc bên phải (`~340–372 px`, mặc định ẩn mỗi lần mở ứng dụng, bật/tắt tức thì bằng `Ctrl+J`):**
+   - **Task & Priority Panel:** Lọc nhanh theo ngữ cảnh/ngày, độ ưu tiên (`P1`, `P2`, `P3`), việc chưa đặt hạn và hoàn thành. Lịch tháng Daily Notes được mở nhanh qua nút ngày trên thanh trên cùng hoặc Command Palette.
 
 ---
 
@@ -74,20 +73,23 @@
 > [!TIP]
 > Trên macOS, thay `Ctrl` bằng `Cmd` (`⌘`) và `Alt` bằng `Option` (`⌥`). Trong ứng dụng desktop Tauri v2, phím tắt được đăng ký trực tiếp ở tầng ứng dụng nên không bị xung đột bởi phím tắt trình duyệt (như `Ctrl+T` mở tab mới).
 
-### 3.1. Phím tắt Thao tác Ghi chú (Notes)
+### 3.1. Phím tắt Soạn thảo & Thao tác Ghi chú (Notes)
 
 | Phím tắt (Windows) | Hành động | Ngữ cảnh |
 | :--- | :--- | :--- |
+| `Ctrl + B` | **In đậm** vùng chữ chọn (IME-safe) | Trong vùng viết |
+| `Ctrl + I` | **In nghiêng** vùng chữ chọn (IME-safe) | Trong vùng viết |
+| `/` | Mở **danh sách chèn nhanh** (Tiêu đề, Danh sách việc, Danh sách chấm/đánh số) ở đầu dòng trống | Trong vùng viết |
 | `Ctrl + T` | Mở / Tạo **Daily Note hôm nay** | Toàn cục trong app |
 | `Alt + Left` / `Alt + Right` | Chuyển tới **Ngày trước** / **Ngày sau** | Toàn cục trong app |
 | `Ctrl + G` | Mở hộp thoại **Nhảy tới ngày bất kỳ** | Toàn cục trong app |
 | `Ctrl + N` | Tạo **Ghi chú độc lập mới** (`notes/*.md`) | Toàn cục trong app |
-| `Ctrl + Shift + N` | Mở hộp thoại **Ghi chú nhanh (Quick Capture)** chèn vào hôm nay | Toàn cục trong app |
-| `Ctrl + Alt + N` | **Global Hotkey:** Đưa `manageNote` lên trên cùng & mở Quick Capture | Hệ điều hành (Global) |
-| `Ctrl + Shift + T` | Chèn nhanh **giờ hiện tại (`HH:mm `)** tại con trỏ | Trong Editor |
-| `Ctrl + M` | Bật / Tắt chế độ **Xem trước Markdown** | Toàn cục trong app |
-| `Ctrl + S` | Lưu ngay lập tức (bỏ qua debounce 350ms) | Trong Editor |
-| `Ctrl + E` | Đưa con trỏ quay ngay về **Editor** | Toàn cục trong app |
+| `Ctrl + Shift + N` | Mở hộp thoại **Ghi nhanh** (mặc định vào hôm nay, `Alt+D` đổi nơi lưu) | Toàn cục trong app |
+| `Ctrl + Alt + N` | **Global Hotkey:** Đưa `manageNote` lên trên cùng & mở Ghi nhanh | Hệ điều hành (Global) |
+| `Ctrl + Shift + T` | Chèn nhanh **giờ hiện tại (`HH:mm `)** tại con trỏ | Trong vùng viết |
+| `Ctrl + M` | Chuyển đổi chế độ **Trực quan ↔ Markdown gốc** | Toàn cục trong app |
+| `Ctrl + S` | Lưu ngay lập tức (bỏ qua debounce 350ms) | Trong vùng viết |
+| `Ctrl + E` | Đưa con trỏ quay ngay về **vùng viết** | Toàn cục trong app |
 
 ### 3.2. Phím tắt Quản lý Task & Hoàn thành nhanh
 
@@ -115,7 +117,7 @@
 | :--- | :--- | :--- |
 | `Ctrl + K` | Mở **Command Palette** (tìm lệnh, ngày, note) | Toàn cục trong app |
 | `Ctrl + Shift + F` | Mở **Tìm kiếm toàn Vault** (Full-text search) | Toàn cục trong app |
-| `Ctrl + B` hoặc `Ctrl + J` | Ẩn / Hiện **Side Panel** (Lịch & Tasks) để phóng rộng Note 100% | Toàn cục trong app |
+| `Ctrl + J` | Ẩn / Hiện **Bảng công việc** bên phải | Toàn cục trong app |
 | `F1` hoặc `Ctrl + /` | Mở **Bảng tra cứu phím tắt** | Toàn cục trong app |
 | `Esc` | Đóng hộp thoại/modal đang mở và **trả focus về Editor** | Toàn cục trong app |
 

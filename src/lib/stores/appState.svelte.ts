@@ -1,10 +1,9 @@
 // Trạng thái ứng dụng (Svelte 5 runes) + các hành động điều phối Editor <-> Rust core.
 import { api, errorText, isTauri, onEvent } from "../ipc";
 import type { AppConfig, DaySummary, ExternalChangePayload, NotePayload, Priority, TaskEntry, TaskFilter, TrashItem } from "../types";
-import { dateFromKey, todayStr } from "../dates";
+import { dailyKey, dateFromKey, todayStr } from "../dates";
 import { parseContent, setPriorityLine, toggleTaskLine } from "../taskSyntax";
 import { capture, changeLine, checkLine, draftFor, editBody, renameHeading, taskBody, type TaskDraft } from "../planner";
-import { renderMarkdown } from "../markdown";
 import type { NoteEditorController } from "../editor";
 
 export type ModalKind = "palette" | "capture" | "search" | "jump" | "newNote" | "help" | "settings" | "library" | "calendar" | "trash";
@@ -19,10 +18,9 @@ class AppStore {
   saving = $state(false);
   saveError = $state<string | null>(null);
 
-  sidePanelOpen = $state(true);
+  sidePanelOpen = $state(false);
   calendarCollapsed = $state(false);
-  previewOpen = $state(false);
-  previewHtml = $state("");
+  rawMode = $state(false);
 
   viewYear = $state(new Date().getFullYear());
   viewMonth = $state(new Date().getMonth() + 1);
@@ -138,7 +136,6 @@ function computeStats() {
   const content = editor.getContent();
   const tasks = parseContent(content).tasks.filter((t) => t.status !== "migrated");
   store.noteStats = { done: tasks.filter((t) => t.status === "done").length, total: tasks.length };
-  if (store.previewOpen) store.previewHtml = renderMarkdown(content);
 }
 
 // ------------------------------------------------------------------ Mở note & điều hướng
@@ -333,9 +330,51 @@ export function saveTask(draft: TaskDraft, t?: TaskEntry) {
   return mutate(store.note!.fileKey,c=>capture(c,taskBody(draft),true,!!store.noteDate));
 }
 
-export function quickCapture(text: string, asTask: boolean, priority: Priority) {
-  if (asTask) return saveTask({...draftFor(),name:text,priority});
-  return mutate(store.note!.fileKey,c=>capture(c,text,false,!!store.noteDate));
+export type CaptureTarget = "today" | "current";
+
+export async function quickCapture(text: string, asTask: boolean, priority: Priority, target: CaptureTarget = "today"): Promise<boolean> {
+  const today = todayStr();
+  const todayKey = dailyKey(today, store.dailyFolder);
+  const currentKey = store.note?.fileKey;
+  const destKey = target === "current" && currentKey ? currentKey : todayKey;
+  const isDailyDest = destKey === todayKey || !!dateFromKey(destKey, store.dailyFolder);
+
+  let body: string;
+  try {
+    body = asTask ? taskBody({ ...draftFor(), name: text, priority }) : text;
+  } catch (error) {
+    store.actionError = errorText(error);
+    return false;
+  }
+
+  // Ghi nhanh sang Nhật ký hôm nay khi đang mở ghi chú khác: ghi độc lập, không đụng Editor đang mở
+  // để giữ nguyên 100% vị trí con trỏ, bản nháp chưa lưu và lịch sử hoàn tác (undo).
+  if (destKey !== currentKey) {
+    if (store.busy) return false;
+    store.busy = true;
+    store.actionError = "";
+    try {
+      const payload = destKey === todayKey
+        ? await api.loadDailyNote(today, false)
+        : await api.loadNote(destKey);
+      const expected = payload.exists ? payload.content : null;
+      const after = capture(payload.content, body, asTask, isDailyDest);
+      await api.saveNote(destKey, after, expected);
+      await refreshSide();
+      toast("Đã ghi vào Nhật ký hôm nay");
+      return true;
+    } catch (error) {
+      store.actionError = errorText(error);
+      toast(store.actionError, 5000);
+      return false;
+    } finally {
+      store.busy = false;
+    }
+  }
+
+  const ok = await mutate(destKey, (c) => capture(c, body, asTask, isDailyDest));
+  if (ok) toast(destKey === todayKey ? "Đã ghi vào Nhật ký hôm nay" : "Đã ghi vào " + (store.note?.title ?? "ghi chú"));
+  return ok;
 }
 
 export function createNote(title: string) {
@@ -416,48 +455,30 @@ export function applyTheme(theme: string) {
   document.documentElement.dataset.theme = theme;
 }
 
-let cfgTimer: ReturnType<typeof setTimeout> | undefined;
-let pendingUiConfigSave = Promise.resolve();
-function persistUiConfig() {
-  if (!store.config) return;
-  store.config.ui.side_panel_open = store.sidePanelOpen;
-  store.config.ui.calendar_collapsed = store.calendarCollapsed;
-  clearTimeout(cfgTimer);
-  const snapshot = $state.snapshot(store.config) as AppConfig;
-  cfgTimer = setTimeout(() => {
-    pendingUiConfigSave = pendingUiConfigSave.then(async () => {
-      await api.saveConfig(snapshot).catch(() => {});
-    });
-  }, 600);
-}
-
 export function toggleSidePanel() {
   store.sidePanelOpen = !store.sidePanelOpen;
-  persistUiConfig();
 }
 
 export function toggleCalendar() {
   openModal("calendar");
 }
 
-export function togglePreview() {
-  store.previewOpen = !store.previewOpen;
-  if (store.previewOpen) computeStats();
-  else store.previewHtml = "";
+export function toggleRawMode() {
+  store.rawMode = !store.rawMode;
+  editor?.setVisualMode(!store.rawMode);
+  toast(store.rawMode ? "Chế độ Markdown gốc" : "Chế độ soạn thảo trực quan", 1800);
 }
 
 export async function saveSettings(cfg: AppConfig) {
   await flushSave();
   if (store.dirty) throw new Error("Hãy lưu ghi chú đang mở trước khi thay đổi cài đặt.");
-  clearTimeout(cfgTimer);
-  await pendingUiConfigSave;
   const saved = await api.saveConfig(cfg);
   const previous = store.config?.vault;
   const locationChanged = previous?.path !== saved.vault.path ||
     previous?.daily_folder !== saved.vault.daily_folder || previous?.notes_folder !== saved.vault.notes_folder;
   store.config = saved;
   applyTheme(saved.ui.theme);
-  editor?.reconfigure({ fontSize: saved.editor.font_size, tabSize: saved.editor.tab_size, lineNumbers: saved.editor.show_line_numbers });
+  editor?.reconfigure({ fontSize: saved.editor.font_size, tabSize: saved.editor.tab_size, lineNumbers: saved.editor.show_line_numbers, visualMode: !store.rawMode });
   if (locationChanged) {
     store.note = null;
     persisted = null;
@@ -481,10 +502,11 @@ export async function init() {
   try {
     const cfg = await api.getConfig();
     store.config = cfg;
-    store.sidePanelOpen = cfg.ui.side_panel_open;
+    // Mặc định luôn mở ở chế độ Tập trung viết (ẩn bảng công việc mỗi lần khởi động).
+    store.sidePanelOpen = false;
     store.calendarCollapsed = cfg.ui.calendar_collapsed;
     applyTheme(cfg.ui.theme);
-    editor?.reconfigure({ fontSize: cfg.editor.font_size, tabSize: cfg.editor.tab_size, lineNumbers: cfg.editor.show_line_numbers });
+    editor?.reconfigure({ fontSize: cfg.editor.font_size, tabSize: cfg.editor.tab_size, lineNumbers: cfg.editor.show_line_numbers, visualMode: !store.rawMode });
   } catch (e) {
     toast("Không đọc được cấu hình: " + errorText(e), 5000);
   }

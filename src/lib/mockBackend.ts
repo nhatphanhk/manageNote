@@ -11,7 +11,7 @@ const defaultConfig = (): AppConfig => ({
   vault: { path: "(trình duyệt) localStorage", daily_folder: "daily", notes_folder: "notes" },
   editor: { autosave_debounce_ms: 350, font_size: 14, tab_size: 2, show_line_numbers: false },
   behavior: { auto_open_today: true, prompt_carry_over_on_launch: false, close_to_tray: true, global_quick_capture_hotkey: "Ctrl+Alt+N" },
-  ui: { theme: "system", side_panel_open: true, side_panel_width: 372, calendar_collapsed: false },
+  ui: { theme: "system", side_panel_open: false, side_panel_width: 372, calendar_collapsed: false },
 });
 
 interface Deleted { item: TrashItem; original: string; remaining?: string }
